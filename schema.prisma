@@ -1,0 +1,285 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  MANAGEMENT
+  COLLECTION_STAFF
+  PHARMACY_CUSTOMER
+}
+
+enum PharmacyStatus {
+  ACTIVE
+  BLOCKED
+  ONBOARDING
+}
+
+enum InvoiceStatus {
+  OPEN
+  PARTIALLY_PAID
+  PAID
+  VOID
+}
+
+enum PaymentMethod {
+  CASH
+  UPI
+  CHEQUE
+  BANK_TRANSFER
+  OTHER
+}
+
+enum PromiseStatus {
+  PENDING
+  KEPT
+  BROKEN
+}
+
+enum RiskBand {
+  TRUSTED_PARTNER
+  MODERATE_RISK
+  ATTENTION_REQUIRED
+  HIGH_RISK
+}
+
+enum EscalationStatus {
+  OPEN
+  RESOLVED
+}
+
+enum FollowUpChannel {
+  CALL
+  WHATSAPP
+  EMAIL
+  VISIT
+}
+
+enum FollowUpStatus {
+  PENDING
+  DONE
+  MISSED
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  WHATSAPP
+}
+
+enum ReportFormat {
+  PDF
+  XLSX
+}
+
+model User {
+  id            String   @id @default(uuid())
+  fullName      String
+  email         String   @unique
+  phone         String?
+  passwordHash  String
+  role          UserRole
+  isActive      Boolean  @default(true)
+  territory     String?
+  pharmacyId    String?
+  pharmacy      Pharmacy? @relation("CustomerUser", fields: [pharmacyId], references: [id])
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  settings           UserSettings?
+  assignedPharmacies Pharmacy[] @relation("StaffAssignment")
+  invoicesCreated    Invoice[]  @relation("InvoiceCreatedBy")
+  paymentsCollected  Payment[]  @relation("PaymentCollectedBy")
+  promisesLogged     PaymentPromise[] @relation("PromiseCreatedBy")
+  escalationsRaised  Escalation[] @relation("EscalationRaisedBy")
+  followUpsAssigned  FollowUp[] @relation("FollowUpAssignedTo")
+  notifications      Notification[]
+  auditEntries       AuditLog[]
+  reportRuns         ReportRun[]
+
+  @@map("users")
+}
+
+model UserSettings {
+  userId              String   @id
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  theme                String   @default("light")
+  notificationPrefs    Json     @default("{}")
+  updatedAt            DateTime @updatedAt
+
+  @@map("user_settings")
+}
+
+model Pharmacy {
+  id                String   @id @default(uuid())
+  name              String
+  ownerName         String?
+  phone             String?
+  whatsappNumber    String?
+  email             String?
+  address           String?
+  city              String?
+  gstin             String?
+  drugLicenseNo     String?
+  creditLimit       Decimal  @default(0) @db.Decimal(14, 2)
+  paymentTermsDays  Int      @default(30)
+  assignedStaffId   String?
+  assignedStaff     User?    @relation("StaffAssignment", fields: [assignedStaffId], references: [id])
+  status            PharmacyStatus @default(ACTIVE)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  customerUsers     User[]   @relation("CustomerUser")
+  invoices          Invoice[]
+  payments          Payment[]
+  promises          PaymentPromise[]
+  riskScore         RiskScore?
+  escalations       Escalation[]
+  followUps         FollowUp[]
+  notifications     Notification[]
+
+  @@map("pharmacies")
+}
+
+model Invoice {
+  id             String        @id @default(uuid())
+  pharmacyId     String
+  pharmacy       Pharmacy      @relation(fields: [pharmacyId], references: [id])
+  invoiceNumber  String        @unique
+  invoiceDate    DateTime      @db.Date
+  dueDate        DateTime      @db.Date
+  amount         Decimal       @db.Decimal(14, 2)
+  amountPaid     Decimal       @default(0) @db.Decimal(14, 2)
+  status         InvoiceStatus @default(OPEN)
+  voidReason     String?
+  createdById    String?
+  createdBy      User?         @relation("InvoiceCreatedBy", fields: [createdById], references: [id])
+  createdAt      DateTime      @default(now())
+
+  payments       Payment[]
+
+  @@index([pharmacyId])
+  @@index([dueDate])
+  @@map("invoices")
+}
+
+model Payment {
+  id            String        @id @default(uuid())
+  pharmacyId    String
+  pharmacy      Pharmacy      @relation(fields: [pharmacyId], references: [id])
+  invoiceId     String?
+  invoice       Invoice?      @relation(fields: [invoiceId], references: [id])
+  amount        Decimal       @db.Decimal(14, 2)
+  paymentDate   DateTime      @db.Date
+  method        PaymentMethod @default(OTHER)
+  referenceNo   String?
+  collectedById String?
+  collectedBy   User?         @relation("PaymentCollectedBy", fields: [collectedById], references: [id])
+  notes         String?
+  createdAt     DateTime      @default(now())
+
+  @@index([pharmacyId])
+  @@map("payments")
+}
+
+model PaymentPromise {
+  id              String        @id @default(uuid())
+  pharmacyId      String
+  pharmacy        Pharmacy      @relation(fields: [pharmacyId], references: [id])
+  promisedAmount  Decimal       @db.Decimal(14, 2)
+  promisedDate    DateTime      @db.Date
+  status          PromiseStatus @default(PENDING)
+  createdById     String?
+  createdBy       User?         @relation("PromiseCreatedBy", fields: [createdById], references: [id])
+  createdAt       DateTime      @default(now())
+
+  @@map("payment_promises")
+}
+
+model RiskScore {
+  pharmacyId            String   @id
+  pharmacy              Pharmacy @relation(fields: [pharmacyId], references: [id])
+  score                 Int
+  band                  RiskBand
+  outstandingAmount     Decimal  @db.Decimal(14, 2)
+  overdueDays           Int
+  brokenPromisesCount   Int      @default(0)
+  computedAt            DateTime @default(now())
+
+  @@map("risk_scores")
+}
+
+model Escalation {
+  id          String           @id @default(uuid())
+  pharmacyId  String
+  pharmacy    Pharmacy         @relation(fields: [pharmacyId], references: [id])
+  level       Int              @default(1)
+  reason      String?
+  raisedById  String?
+  raisedBy    User?            @relation("EscalationRaisedBy", fields: [raisedById], references: [id])
+  status      EscalationStatus @default(OPEN)
+  createdAt   DateTime         @default(now())
+  resolvedAt  DateTime?
+
+  @@map("escalations")
+}
+
+model FollowUp {
+  id            String         @id @default(uuid())
+  pharmacyId    String
+  pharmacy      Pharmacy       @relation(fields: [pharmacyId], references: [id])
+  assignedToId  String?
+  assignedTo    User?          @relation("FollowUpAssignedTo", fields: [assignedToId], references: [id])
+  channel       FollowUpChannel
+  scheduledFor  DateTime
+  status        FollowUpStatus @default(PENDING)
+  outcomeNotes  String?
+  createdAt     DateTime       @default(now())
+
+  @@map("follow_ups")
+}
+
+model Notification {
+  id          String              @id @default(uuid())
+  userId      String?
+  user        User?               @relation(fields: [userId], references: [id])
+  pharmacyId  String?
+  pharmacy    Pharmacy?           @relation(fields: [pharmacyId], references: [id])
+  channel     NotificationChannel @default(IN_APP)
+  title       String
+  body        String
+  isRead      Boolean             @default(false)
+  sentAt      DateTime            @default(now())
+
+  @@map("notifications")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id])
+  entityType  String
+  entityId    String?
+  action      String
+  diff        Json?
+  createdAt   DateTime @default(now())
+
+  @@map("audit_log")
+}
+
+model ReportRun {
+  id            String       @id @default(uuid())
+  requestedById String?
+  requestedBy   User?        @relation(fields: [requestedById], references: [id])
+  filters       Json
+  format        ReportFormat
+  fileUrl       String?
+  createdAt     DateTime     @default(now())
+
+  @@map("report_runs")
+}
